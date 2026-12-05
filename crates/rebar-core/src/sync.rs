@@ -343,8 +343,13 @@ pub fn apply(
     let creator = if plan
         .assets
         .iter()
-        .any(|step| matches!(step.action, Action::Create | Action::Replace { .. }))
-    {
+        // an update can fall back to a create, so it needs the creator too
+        .any(|step| {
+            matches!(
+                step.action,
+                Action::Create | Action::Replace { .. } | Action::Update { .. }
+            )
+        }) {
         Some(config.creator(&project.env)?)
     } else {
         None
@@ -543,21 +548,44 @@ fn run_asset(
         mime,
         bytes: &bytes,
     };
-    let done = match step.action {
-        Action::Update { id } => assets::update(client, id, &upload)?,
-        _ => assets::create(
+    let create = || {
+        assets::create(
             client,
             &upload,
             creator.expect("a create has a creator"),
             expected_price,
-        )?,
+        )
     };
-    let note = match done.moderation.as_deref() {
-        Some("Rejected") => Some("Roblox moderation rejected it".to_string()),
-        Some("Reviewing") => Some("in moderation review".to_string()),
-        _ => None,
+    let mut notes = Vec::new();
+    let done = match step.action {
+        Action::Update { id } => {
+            match assets::update(client, id, &upload, creator, expected_price) {
+                /* the guide allows a content update for .fbx only. a model
+                Roblox refuses gets a new asset, as an image does. ponytail:
+                the next change to it tries PATCH again first. */
+                Err(error) if creator.is_some() && refused(&error) => {
+                    notes.push(format!(
+                        "Roblox refused a new version ({error}), so it got a new asset; {id} stays as it is"
+                    ));
+                    create()?
+                }
+                result => result?,
+            }
+        }
+        _ => create()?,
     };
-    Ok((done.id, note))
+    match done.moderation.as_deref() {
+        Some("Rejected") => notes.push("Roblox moderation rejected it".to_string()),
+        Some("Reviewing") => notes.push("in moderation review".to_string()),
+        _ => {}
+    }
+    Ok((done.id, (!notes.is_empty()).then(|| notes.join("; "))))
+}
+
+/** whether Roblox turned an update down for what it is, not for the key
+or the rate: a 4xx other than 401, 403 and 429. */
+fn refused(error: &CloudError) -> bool {
+    matches!(error.status(), Some(400..=499)) && !matches!(error.status(), Some(401 | 403 | 429))
 }
 
 /// the bytes to send for a file: an SVG rendered, an image bled when its rule says so.

@@ -11,8 +11,9 @@ use std::sync::{Arc, Mutex};
 /// the method, path and body of each request the fake server took.
 type Log = Arc<Mutex<Vec<(String, String, String)>>>;
 
-/// a fake Open Cloud on a free port. `drifted_name` is the name the pass list reports for pass 555.
-fn server(drifted_name: Arc<Mutex<String>>) -> (String, Log) {
+/** a fake Open Cloud on a free port. `drifted_name` is the name the pass
+list reports for pass 555. with `refuse_patch`, an asset PATCH gets a 400. */
+fn server(drifted_name: Arc<Mutex<String>>, refuse_patch: bool) -> (String, Log) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let log: Log = Arc::default();
@@ -47,6 +48,15 @@ fn server(drifted_name: Arc<Mutex<String>>) -> (String, Log) {
                 .unwrap()
                 .push((method.clone(), path.clone(), body));
 
+            if refuse_patch && method == "PATCH" && path.starts_with("/assets/v1/assets/") {
+                let body = r#"{"message":"content update is not supported for this asset"}"#;
+                let response = format!(
+                    "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+                continue;
+            }
             let reply = match (method.as_str(), path.as_str()) {
                 ("POST", "/assets/v1/assets") => {
                     next_asset += 1;
@@ -134,7 +144,7 @@ fn creates_then_patches_replaces_archives_and_takes_off_sale() {
     );
 
     let drifted_name = Arc::new(Mutex::new("VIP".to_string()));
-    let (base, log) = server(drifted_name.clone());
+    let (base, log) = server(drifted_name.clone(), false);
     let client = Client::with_base("key".into(), base);
     let load = || Project::load(dir.path(), "dev").unwrap();
 
@@ -215,4 +225,46 @@ fn creates_then_patches_replaces_archives_and_takes_off_sale() {
     let lock = Lock::load(dir.path()).unwrap().env("dev");
     assert!(!lock.assets.contains_key("assets/tree.rbxm"));
     assert!(lock.passes.is_empty());
+}
+
+#[test]
+fn a_refused_patch_falls_back_to_a_new_asset() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("assets")).unwrap();
+    std::fs::write(dir.path().join("assets/tree.rbxm"), b"model v1").unwrap();
+    std::fs::write(
+        dir.path().join("rebar.toml"),
+        "[experience]\ncreator = { user = 7 }\n",
+    )
+    .unwrap();
+    let (base, log) = server(Arc::default(), true);
+    let client = Client::with_base("key".into(), base);
+    let load = || Project::load(dir.path(), "dev").unwrap();
+
+    run(&load(), &client);
+    let first = Lock::load(dir.path()).unwrap().env("dev").assets["assets/tree.rbxm"].id;
+    calls(&log);
+
+    std::fs::write(dir.path().join("assets/tree.rbxm"), b"model v2").unwrap();
+    let plan = run(&load(), &client);
+    assert_eq!(plan.assets[0].action, Action::Update { id: first });
+    // the PATCH carries the documented body, and the refusal leads to a create
+    let patch = log
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(method, _, _)| method == "PATCH")
+        .map(|(_, _, body)| body.clone())
+        .unwrap();
+    assert!(patch.contains(r#""assetType":"Model""#), "{patch}");
+    assert!(patch.contains(r#""userId":"7""#), "{patch}");
+    assert_eq!(
+        calls(&log),
+        vec![
+            "PATCH /assets/v1/assets/".to_string() + &first.to_string(),
+            "POST /assets/v1/assets".into()
+        ]
+    );
+    let now = Lock::load(dir.path()).unwrap().env("dev").assets["assets/tree.rbxm"].id;
+    assert_ne!(now, first);
 }

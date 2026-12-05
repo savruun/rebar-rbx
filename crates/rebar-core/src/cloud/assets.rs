@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 /// how long one upload may take to process before rebar gives up on it.
 const POLL_LIMIT: Duration = Duration::from_secs(600);
 
-/// whether a kind takes new content at its ID. the API makes a new version for Models and Places only.
+/** whether a kind takes new content at its ID. the API reference allows
+it for Models; the update guide names `.fbx` only. sync tries PATCH for
+every model and uploads a new asset when Roblox refuses it. */
 pub fn updatable(kind: Kind) -> bool {
     kind == Kind::Model
 }
@@ -33,13 +35,7 @@ pub struct Uploaded {
     pub moderation: Option<String>,
 }
 
-/// creates a new asset and waits until Roblox has processed it.
-pub fn create(
-    client: &Client,
-    upload: &Upload,
-    creator: Creator,
-    expected_price: Option<u64>,
-) -> Result<Uploaded, CloudError> {
+fn context(creator: Creator, expected_price: Option<u64>) -> Value {
     let creator = match creator {
         Creator::User(id) => json!({ "userId": id.to_string() }),
         Creator::Group(id) => json!({ "groupId": id.to_string() }),
@@ -48,11 +44,21 @@ pub fn create(
     if let Some(price) = expected_price {
         context["expectedPrice"] = json!(price);
     }
+    context
+}
+
+/// creates a new asset and waits until Roblox has processed it.
+pub fn create(
+    client: &Client,
+    upload: &Upload,
+    creator: Creator,
+    expected_price: Option<u64>,
+) -> Result<Uploaded, CloudError> {
     let request = json!({
         "assetType": upload.kind.asset_type(),
         "displayName": display_name(upload.name),
         "description": upload.description,
-        "creationContext": context,
+        "creationContext": context(creator, expected_price),
     });
     let form = Multipart::new().json("request", &request).file(
         "fileContent",
@@ -68,8 +74,21 @@ pub fn create(
 and adds a version, so every place that uses the asset gets the new content
 and no old copy is left to clean up. only a kind for which [`updatable`] is
 true takes this. */
-pub fn update(client: &Client, id: u64, upload: &Upload) -> Result<Uploaded, CloudError> {
-    let request = json!({ "assetId": id.to_string() });
+pub fn update(
+    client: &Client,
+    id: u64,
+    upload: &Upload,
+    creator: Option<Creator>,
+    expected_price: Option<u64>,
+) -> Result<Uploaded, CloudError> {
+    // the body of the documented example, with the creator when the config has one
+    let mut request = json!({
+        "assetType": upload.kind.asset_type(),
+        "assetId": id.to_string(),
+    });
+    if let Some(creator) = creator {
+        request["creationContext"] = context(creator, expected_price);
+    }
     let form = Multipart::new().json("request", &request).file(
         "fileContent",
         upload.name,

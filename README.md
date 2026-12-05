@@ -20,7 +20,7 @@
 Rebar is a CLI tool made for Roblox developers which aims to succeed `asphalt`.
 
 Rebar archives assets that leave your project. It updates models in place
-with PATCH, so a model keeps its asset ID. It also manages your game passes
+with PATCH, so a model keeps its asset ID where Roblox allows it. It also manages your game passes
 and developer products.
 
 Each `rebar sync` shows a plan first. Nothing changes on Roblox until you
@@ -112,7 +112,7 @@ Rebar does this for each change:
 
 | Change | What rebar does |
 |---|---|
-| A model changes | Sends a new version to the same asset ID. |
+| A model changes | Sends a new version to the same asset ID. If Roblox refuses it, uploads a new asset. |
 | An image, sound or video changes | Uploads a new asset. The old asset stays on Roblox. |
 | A file moves or gets a new name | Keeps the asset ID and uploads nothing. |
 | A file leaves the project | Archives the asset. `archive_removed = false` stops this. |
