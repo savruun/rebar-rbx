@@ -1,0 +1,112 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+# read-only by default. only the release job writes, and it asks for that itself.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # `rebar --version` prints the Cargo.toml version, so the tag must match it
+  verify-version:
+    name: Verify tag matches Cargo.toml
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Check version
+        run: |
+          crate_version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "rebar") | .version')"
+          if [ "$crate_version" != "${GITHUB_REF_NAME#v}" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version $crate_version"
+            exit 1
+          fi
+
+  build:
+    name: Build (${{ matrix.asset }})
+    needs: verify-version
+    strategy:
+      fail-fast: false
+      matrix:
+        # Linux builds with cargo-zigbuild against glibc 2.17. A plain build
+        # links the runner's glibc, and the binary then fails on older distros.
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            asset: rebar-windows-x86_64
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            zig: x86_64-unknown-linux-gnu.2.17
+            asset: rebar-linux-x86_64
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            asset: rebar-macos-aarch64
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            asset: rebar-macos-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Install zig and cargo-zigbuild
+        if: matrix.zig
+        run: |
+          # a venv, since the runner's Python refuses a global pip install
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install --quiet cargo-zigbuild==0.24.0 ziglang==0.17.0
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+      - name: Build
+        if: ${{ !matrix.zig }}
+        run: cargo build --release --locked -p rebar --target ${{ matrix.target }}
+      - name: Build (zig, old glibc)
+        if: matrix.zig
+        run: |
+          cargo zigbuild --release --locked -p rebar --target ${{ matrix.zig }}
+          "target/${{ matrix.target }}/release/rebar" --version
+      # rokit and mise install from an archive with the binary at its root
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary=rebar
+          if [[ "${{ matrix.target }}" == *windows* ]]; then binary=rebar.exe; fi
+          mkdir pack dist
+          cp "target/${{ matrix.target }}/release/$binary" "pack/$binary"
+          if [[ "$binary" == *.exe ]]; then
+            powershell -NoProfile -Command "Compress-Archive -Path 'pack/$binary' -DestinationPath 'dist/${{ matrix.asset }}.zip' -Force"
+          else
+            chmod +x "pack/$binary"
+            (cd pack && zip -q "../dist/${{ matrix.asset }}.zip" "$binary")
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/*.zip
+
+  # one job makes the release, so the notes are written once and not per platform
+  release:
+    name: Publish the release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum *.zip > SHA256SUMS && cat SHA256SUMS
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
