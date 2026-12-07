@@ -739,14 +739,12 @@ pub fn generate(
         };
         add(file.kind.group(), &file.key, value, path)?;
     }
-    for (key, id) in &project.config.assets.web {
-        let extension = key.rsplit_once('.').map_or("", |(_, ext)| ext);
-        let group = classify(extension).map_or("images", |(kind, _)| kind.group());
+    for asset in scan::web(&project.dir, &project.config.assets)? {
         add(
-            group,
-            key,
-            Value::Asset(*id),
-            &format!("[assets.web] {key}"),
+            asset.group(),
+            &asset.key,
+            Value::Asset(asset.id),
+            &asset.source,
         )?;
     }
     for (group, table) in [("passes", &env.passes), ("products", &env.products)] {

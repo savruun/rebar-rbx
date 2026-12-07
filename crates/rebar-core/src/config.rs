@@ -55,9 +55,11 @@ pub struct Assets {
     pub bleed: bool,
     /// the Robux to accept for an upload that costs some, such as long audio.
     pub expected_price: Option<u64>,
-    /// assets on Roblox already, by the key they get in the generated code: `"sounds/theme.ogg" = 123`.
+    /** assets on Roblox already, by the key they get in the generated code:
+    `"sounds/theme.ogg" = 123`. tables nest, and a `web.toml` in an asset
+    folder holds the same; see [`Web`]. */
     #[serde(default)]
-    pub web: BTreeMap<String, u64>,
+    pub web: BTreeMap<String, Web>,
     /// per-file settings, the first matching rule wins.
     #[serde(default)]
     pub rules: Vec<Rule>,
@@ -80,6 +82,22 @@ impl Default for Assets {
             archive_removed: true,
         }
     }
+}
+
+/** one entry of a table of assets that are on Roblox already. a number is
+the ID of an asset, and its key is the key in the generated code. a table
+holds more entries, with its name as a folder of their keys. the entry
+`kind` of a table is a string: the kind of each asset in that table and in
+the tables below it, for keys with no extension to tell it. */
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(
+    untagged,
+    expecting = "an asset ID, a table of asset IDs, or `kind = \"...\"`"
+)]
+pub enum Web {
+    Id(u64),
+    Kind(String),
+    Table(BTreeMap<String, Web>),
 }
 
 #[derive(Debug, Clone, Deserialize)]

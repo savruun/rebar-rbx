@@ -2,9 +2,10 @@
 it gets in the generated code. the bytes are read once here for the hash,
 and again at upload, so a large project does not hold every file in memory. */
 
-use crate::config::{Assets, Rule};
+use crate::config::{Assets, Rule, Web};
 use crate::lock::hash;
 use globset::{Glob, GlobMatcher, GlobSet, GlobSetBuilder};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -114,6 +115,140 @@ pub enum ScanError {
     },
     #[error("rule for '{glob}' sets kind '{kind}'; use model or animation")]
     RuleKind { glob: String, kind: String },
+    #[error("{path}: {source}")]
+    WebFile {
+        path: String,
+        source: Box<toml::de::Error>,
+    },
+    #[error("{at}: kind '{kind}' is not a kind; use image, audio, video, model or animation")]
+    WebKind { at: String, kind: String },
+    #[error("{at}: '{key}' is text; an asset takes its ID as a number")]
+    WebText { at: String, key: String },
+}
+
+/// the file in an asset folder that lists assets on Roblox already.
+pub const WEB_FILE: &str = "web.toml";
+
+/// an asset that is on Roblox already. rebar only writes its ID to the generated code.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WebAsset {
+    /// the key in the generated code, `/` separated.
+    pub key: String,
+    pub id: u64,
+    /// the kind that a `kind` entry set. `None` leaves it to the extension of the key.
+    pub kind: Option<Kind>,
+    /// where the entry stands, for messages.
+    pub source: String,
+}
+
+impl WebAsset {
+    /** the top-level table of the generated module: of its kind, or of the
+    extension of its key. a key that shows neither is an image. */
+    pub fn group(&self) -> &'static str {
+        let extension = self.key.rsplit_once('.').map_or("", |(_, ext)| ext);
+        self.kind
+            .or_else(|| classify(extension).map(|(kind, _)| kind))
+            .unwrap_or(Kind::Image)
+            .group()
+    }
+}
+
+/// adds each asset of `table` to `out`, under the key `prefix`, with `kind` from the tables above.
+fn web_entries(
+    table: &BTreeMap<String, Web>,
+    prefix: &str,
+    kind: Option<Kind>,
+    source: &str,
+    out: &mut Vec<WebAsset>,
+) -> Result<(), ScanError> {
+    let kind = match table.get("kind") {
+        Some(Web::Kind(name)) => Some(Kind::from_name(name).ok_or_else(|| ScanError::WebKind {
+            at: source.to_string(),
+            kind: name.clone(),
+        })?),
+        _ => kind,
+    };
+    for (name, entry) in table {
+        let key = if prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{prefix}/{name}")
+        };
+        match entry {
+            Web::Id(id) => out.push(WebAsset {
+                source: format!("{source} {key}"),
+                key,
+                id: *id,
+                kind,
+            }),
+            Web::Kind(_) if name == "kind" => {}
+            Web::Kind(_) => {
+                return Err(ScanError::WebText {
+                    at: source.to_string(),
+                    key,
+                });
+            }
+            Web::Table(inner) => web_entries(inner, &key, kind, source, out)?,
+        }
+    }
+    Ok(())
+}
+
+/// the files and folders under `root`, sorted by name. a hidden one, such as `.DS_Store`, is skipped.
+fn walk(root: &Path) -> impl Iterator<Item = walkdir::Result<walkdir::DirEntry>> {
+    walkdir::WalkDir::new(root)
+        .sort_by_file_name()
+        .into_iter()
+        .filter_entry(|entry| {
+            entry.depth() == 0 || !entry.file_name().to_string_lossy().starts_with('.')
+        })
+}
+
+/** every asset that is on Roblox already: the entries of `[assets.web]`,
+then those of each `web.toml` under the asset paths. a `web.toml` puts its
+entries under its own folder, so `assets/anims/web.toml` with `[ak47]` and
+`Aim = 1` gives the key `anims/ak47/Aim`. an `exclude` glob leaves a
+`web.toml` out. */
+pub fn web(project: &Path, assets: &Assets) -> Result<Vec<WebAsset>, ScanError> {
+    let exclude = glob_set(&assets.exclude)?;
+    let mut out = Vec::new();
+    web_entries(&assets.web, "", None, "[assets.web]", &mut out)?;
+
+    // two asset paths can share one folder: each file counts once
+    let mut seen = BTreeSet::new();
+    for path in &assets.paths {
+        let root = project.join(input(path)?.root);
+        // a project can list its web assets and have no asset folder yet
+        if !root.is_dir() {
+            continue;
+        }
+        for entry in walk(&root) {
+            let entry = entry.map_err(|error| ScanError::Io {
+                path: root.display().to_string(),
+                source: error.into(),
+            })?;
+            if !entry.file_type().is_file() || entry.file_name() != WEB_FILE {
+                continue;
+            }
+            let relative = slash(entry.path().strip_prefix(project).unwrap_or(entry.path()));
+            if exclude.is_match(&relative) || !seen.insert(relative.clone()) {
+                continue;
+            }
+            let text = std::fs::read_to_string(entry.path()).map_err(|source| ScanError::Io {
+                path: relative.clone(),
+                source,
+            })?;
+            let table: BTreeMap<String, Web> =
+                toml::from_str(&text).map_err(|source| ScanError::WebFile {
+                    path: relative.clone(),
+                    source: Box::new(source),
+                })?;
+            let folder = entry.path().parent().unwrap_or(&root);
+            let prefix = slash(folder.strip_prefix(&root).unwrap_or(folder));
+            web_entries(&table, &prefix, None, &relative, &mut out)?;
+        }
+    }
+    Ok(out)
 }
 
 /// an asset path split into the folder to walk and the files to take from it.
@@ -180,13 +315,7 @@ pub fn scan(project: &Path, assets: &Assets) -> Result<Vec<File>, ScanError> {
     for path in &assets.paths {
         let input = input(path)?;
         let root = project.join(&input.root);
-        let walk = walkdir::WalkDir::new(&root)
-            .sort_by_file_name()
-            .into_iter()
-            .filter_entry(|entry| {
-                entry.depth() == 0 || !entry.file_name().to_string_lossy().starts_with('.')
-            });
-        for entry in walk {
+        for entry in walk(&root) {
             let entry = entry.map_err(|error| ScanError::Io {
                 path: root.display().to_string(),
                 source: error.into(),
@@ -316,5 +445,86 @@ mod tests {
         assert_eq!(files[0].key, "a.png");
         assert!(!files[0].bleed);
         assert_eq!(files[0].description.as_deref(), Some("hero"));
+    }
+
+    fn web_of(dir: &tempfile::TempDir, config: &str) -> Result<Vec<WebAsset>, ScanError> {
+        let assets: Assets = toml::from_str(config).unwrap();
+        web(dir.path(), &assets)
+    }
+
+    #[test]
+    fn web_tables_nest_and_a_kind_goes_down() {
+        let dir = project(&[]);
+        let assets = web_of(
+            &dir,
+            r#"
+            [web]
+            "sounds/theme.ogg" = 5
+            plain = 6
+
+            [web.anims]
+            kind = "animation"
+
+            [web.anims.ak47]
+            Aim = 7
+            "Put Away" = 8
+
+            [web.anims.ak47.props]
+            kind = "model"
+            mag = 9
+            "#,
+        )
+        .unwrap();
+        let seen: Vec<(&str, u64, &str)> = assets
+            .iter()
+            .map(|asset| (asset.key.as_str(), asset.id, asset.group()))
+            .collect();
+        assert_eq!(
+            seen,
+            vec![
+                ("anims/ak47/Aim", 7, "animations"),
+                ("anims/ak47/Put Away", 8, "animations"),
+                ("anims/ak47/props/mag", 9, "models"),
+                ("plain", 6, "images"),
+                ("sounds/theme.ogg", 5, "sounds"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_web_file_keys_from_its_folder() {
+        let dir = project(&["assets/icons/a.png", "assets/skip/web.toml"]);
+        std::fs::create_dir_all(dir.path().join("assets/anims")).unwrap();
+        std::fs::write(
+            dir.path().join("assets/anims/web.toml"),
+            "kind = \"animation\"\n[ak47]\nAim = 1\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("assets/web.toml"), "\"ui/logo.png\" = 2\n").unwrap();
+        // the walk skips this one, so its text never parses
+        let assets = web_of(&dir, "exclude = [\"assets/skip/**\"]").unwrap();
+        let seen: Vec<(&str, u64, &str)> = assets
+            .iter()
+            .map(|asset| (asset.key.as_str(), asset.id, asset.group()))
+            .collect();
+        assert_eq!(
+            seen,
+            vec![
+                ("anims/ak47/Aim", 1, "animations"),
+                ("ui/logo.png", 2, "images")
+            ]
+        );
+        assert_eq!(assets[0].source, "assets/anims/web.toml anims/ak47/Aim");
+        // a web.toml is not an asset
+        assert_eq!(scan(dir.path(), &Assets::default()).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_wrong_web_entry_is_an_error() {
+        let dir = project(&[]);
+        let kind = web_of(&dir, "[web.anims]\nkind = \"anim\"\nAim = 1").unwrap_err();
+        assert!(kind.to_string().contains("'anim' is not a kind"), "{kind}");
+        let text = web_of(&dir, "[web]\nAim = \"1\"").unwrap_err();
+        assert!(text.to_string().contains("'Aim' is text"), "{text}");
     }
 }
