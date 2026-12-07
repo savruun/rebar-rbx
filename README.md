@@ -105,6 +105,45 @@ name = "100 Coins"
 price = 49
 ```
 
+## Assets that are on Roblox already
+
+`[assets.web]` lists assets that rebar did not upload. Rebar writes their
+IDs to the generated code and never changes them on Roblox.
+
+```toml
+[assets.web]
+"sounds/theme.ogg" = 123456
+
+[assets.web.anims]
+kind = "animation"
+
+[assets.web.anims.ak47]
+Aim = 119246832777323
+"Put Away" = 88830961373456
+```
+
+A table is a folder of the key, so the last entry is
+`animations.anims.ak47.Put_Away` in the generated code. The extension of
+a key sets its kind. A key with no extension takes the `kind` of its
+table, or of a table above it: `image`, `audio`, `video`, `model` or
+`animation`. With neither, the asset is an image.
+
+Rebar also reads each `web.toml` under the asset paths. The file holds
+the same tables, and its keys start with its own folder. In
+`assets/anims/web.toml`, this gives the same two entries:
+
+```toml
+kind = "animation"
+
+[ak47]
+Aim = 119246832777323
+"Put Away" = 88830961373456
+```
+
+A tool that mounts the asset folder into the place, such as Rojo, makes a
+ModuleScript of a `.toml` file. With such a tool, keep the list in
+`rebar.toml`, or tell the tool to ignore the file.
+
 ## How a change goes to Roblox
 
 Open Cloud has no delete, and only some asset kinds accept a new version.
