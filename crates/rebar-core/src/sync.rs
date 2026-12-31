@@ -698,9 +698,16 @@ pub fn generate(
             key
         };
         let path: Vec<String> = match codegen_config.style {
-            Style::Nested => std::iter::once(group.to_string())
-                .chain(key.split('/').map(sanitize))
-                .collect(),
+            Style::Nested => {
+                // a root folder named after the group is the group: `images/a.png` is `images.a`
+                let key = key
+                    .strip_prefix(group)
+                    .and_then(|rest| rest.strip_prefix('/'))
+                    .unwrap_or(key);
+                std::iter::once(group.to_string())
+                    .chain(key.split('/').map(sanitize))
+                    .collect()
+            }
             Style::Flat => vec![group.to_string(), key.to_string()],
         };
         let path: Vec<&str> = path.iter().map(String::as_str).collect();
@@ -1105,6 +1112,48 @@ mod tests {
         assert_eq!(write_outputs(&project, &luau, None).unwrap().len(), 1);
         assert!(stale_outputs(&project, &luau, None).is_empty());
         assert!(write_outputs(&project, &luau, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_root_folder_named_after_its_group_does_not_nest() {
+        let files: &[(&str, &[u8])] = &[
+            ("assets/images/generic/vignette.png", b"1"),
+            ("assets/ui/images/logo.png", b"2"),
+            ("assets/images/click.ogg", b"3"),
+        ];
+        let config = "[experience]\ncreator = { user = 1 }\n";
+        let code = |config: &str| {
+            let (_dir, project) = project(files, config);
+            let plan = plan(&project).unwrap();
+            let values = plan
+                .files
+                .keys()
+                .map(|path| (path.clone(), Value::Asset(1)))
+                .collect();
+            generate(&project, &plan, &values).unwrap().0
+        };
+        let nested = code(config);
+        // only the root folder of the same group folds into the group
+        let expected = "return {
+\timages = {
+\t\tgeneric = {
+\t\t\tvignette = \"rbxassetid://1\",
+\t\t},
+\t\tui = {
+\t\t\timages = {
+\t\t\t\tlogo = \"rbxassetid://1\",
+\t\t\t},
+\t\t},
+\t},
+\tsounds = {
+\t\timages = {
+\t\t\tclick = \"rbxassetid://1\",
+\t\t},
+\t},
+}";
+        assert!(nested.contains(expected), "{nested}");
+        let flat = code(&format!("{config}[codegen]\nstyle = \"flat\"\n"));
+        assert!(flat.contains("[\"images/generic/vignette"), "{flat}");
     }
 
     #[test]

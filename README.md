@@ -105,6 +105,16 @@ name = "100 Coins"
 price = 49
 ```
 
+## Generated code
+
+The generated module has one table per kind: `images`, `sounds`, `videos`,
+`models` and `animations`. Each table mirrors your folders, so
+`assets/ui/logo.png` is `images.ui.logo`.
+
+A root folder with the name of its table adds no second level.
+`assets/images/ui/logo.png` is also `images.ui.logo`. The flat style keeps
+the full path as the key.
+
 ## Assets that are on Roblox already
 
 `[assets.web]` lists assets that rebar did not upload. Rebar writes their
