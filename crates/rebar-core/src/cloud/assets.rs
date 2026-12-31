@@ -104,6 +104,13 @@ pub fn update(
     Ok(done)
 }
 
+/** whether Roblox archives a kind. it answers 400 for the others: "Only
+Audio, Decal, MeshPart, and Video assets can be archived." rebar uploads
+no Decal or MeshPart. */
+pub fn archivable(kind: Kind) -> bool {
+    matches!(kind, Kind::Audio | Kind::Video)
+}
+
 /** archives an asset: it leaves the website and stops loading in
 experiences. Open Cloud has no DELETE for assets; this is the nearest call,
 and `restore` undoes it. */

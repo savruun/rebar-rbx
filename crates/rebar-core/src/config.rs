@@ -2,6 +2,8 @@
 folder and a creator needs nothing else. the file holds no secret: the API
 key comes from the environment or the OS keychain, see `auth`. */
 
+use crate::cloud::assets::archivable;
+use crate::scan::Kind;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -65,9 +67,17 @@ pub struct Assets {
     pub rules: Vec<Rule>,
     /** archive the asset of a file that leaves the project. Open Cloud has
     no delete for assets; an archived asset stops loading in experiences
-    until it is restored. off, rebar only stops tracking it. */
+    until it is restored. off, rebar only stops tracking it. a kind that
+    Roblox does not archive is never archived; see [`Assets::archives`]. */
     #[serde(default = "yes")]
     pub archive_removed: bool,
+}
+
+impl Assets {
+    /// whether a removed asset of `kind`, a name from rebar.lock, is archived. if not, rebar only stops tracking it.
+    pub fn archives(&self, kind: &str) -> bool {
+        self.archive_removed && Kind::from_name(kind).is_some_and(archivable)
+    }
 }
 
 impl Default for Assets {

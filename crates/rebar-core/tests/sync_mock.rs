@@ -137,6 +137,7 @@ fn creates_then_patches_replaces_archives_and_takes_off_sale() {
     };
     write("assets/tree.rbxm", b"model v1");
     write("assets/logo.png", b"not really a png");
+    write("assets/theme.ogg", b"a sound");
     let config = "[experience]\ncreator = { group = 5 }\nuniverse = 9\n[assets]\nbleed = false\n";
     write(
         "rebar.toml",
@@ -155,12 +156,14 @@ fn creates_then_patches_replaces_archives_and_takes_off_sale() {
         vec![
             "POST /assets/v1/assets",
             "POST /assets/v1/assets",
+            "POST /assets/v1/assets",
             "POST /game-passes/v1/universes/9/game-passes",
         ]
     );
     let lock = Lock::load(dir.path()).unwrap().env("dev");
     let tree_id = lock.assets["assets/tree.rbxm"].id;
     let logo_id = lock.assets["assets/logo.png"].id;
+    let theme_id = lock.assets["assets/theme.ogg"].id;
     assert_eq!(lock.passes["vip"].id, 555);
 
     // nothing changed: no call at all
@@ -172,7 +175,7 @@ fn creates_then_patches_replaces_archives_and_takes_off_sale() {
     write("assets/tree.rbxm", b"model v2");
     write("assets/logo.png", b"a new logo");
     let plan = run(&load(), &client);
-    assert_eq!(plan.assets[1].action, Action::Update { id: tree_id });
+    assert_eq!(plan.assets[2].action, Action::Update { id: tree_id });
     assert_eq!(plan.assets[0].action, Action::Replace { id: logo_id });
     assert_eq!(
         calls(&log),
@@ -209,21 +212,25 @@ fn creates_then_patches_replaces_archives_and_takes_off_sale() {
     assert!(patched);
     calls(&log);
 
-    // the model leaves the project and the pass leaves the config: archive and off sale
-    std::fs::remove_file(dir.path().join("assets/tree.rbxm")).unwrap();
+    /* every file leaves the project and the pass leaves the config. Roblox
+    archives the sound only: an archive call for the others gets a 400. */
+    for path in ["tree.rbxm", "logo.png", "theme.ogg"] {
+        std::fs::remove_file(dir.path().join("assets").join(path)).unwrap();
+    }
     write("rebar.toml", config.as_bytes());
     run(&load(), &client);
     let log_now: Vec<(String, String, String)> = log.lock().unwrap().clone();
-    assert!(
-        log_now
-            .iter()
-            .any(|(m, p, _)| m == "POST" && p == &format!("/assets/v1/assets/{tree_id}:archive"))
-    );
+    let archived: Vec<&str> = log_now
+        .iter()
+        .filter(|(m, p, _)| m == "POST" && p.ends_with(":archive"))
+        .map(|(_, p, _)| p.as_str())
+        .collect();
+    assert_eq!(archived, [format!("/assets/v1/assets/{theme_id}:archive")]);
     assert!(log_now.iter().any(|(m, p, body)| m == "PATCH"
         && p.ends_with("/game-passes/555")
         && body.contains("isForSale\"\r\n\r\nfalse")));
     let lock = Lock::load(dir.path()).unwrap().env("dev");
-    assert!(!lock.assets.contains_key("assets/tree.rbxm"));
+    assert!(lock.assets.is_empty());
     assert!(lock.passes.is_empty());
 }
 

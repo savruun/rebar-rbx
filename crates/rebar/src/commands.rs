@@ -22,7 +22,7 @@ fn needs(project: &Project, plan: &Plan) -> Result<Needs, Error> {
     let config = &project.config;
     let assets = plan.assets.iter().any(|step| match step.action {
         Action::Create | Action::Replace { .. } | Action::Update { .. } => true,
-        Action::Remove { .. } => config.assets.archive_removed,
+        Action::Remove { .. } => config.assets.archives(&step.kind),
         _ => false,
     });
     Ok(Needs {
@@ -138,9 +138,9 @@ fn line(kind: &str, step: &Step, plan: &Plan, archive: bool) -> Option<String> {
 }
 
 fn print_plan(project: &Project, plan: &Plan) {
-    let archive = project.config.assets.archive_removed;
     let mut kept = 0;
     for (kind, step) in plan.steps() {
+        let archive = project.config.assets.archives(&step.kind);
         match line(kind, step, plan, archive) {
             Some(line) => println!("  {line}"),
             None => kept += 1,
@@ -279,7 +279,8 @@ fn sync_cloud(
 
     let mut failed = 0;
     if plan.changes() > 0 {
-        let client = client.expect("a plan with changes has a client");
+        // renames and untracked files change only rebar.lock, so no key was asked for and no call goes out
+        let client = client.unwrap_or_else(|| Client::new(String::new()));
         let bar = indicatif::ProgressBar::new(plan.changes() as u64);
         bar.set_style(
             indicatif::ProgressStyle::with_template("{spinner} {pos}/{len} {wide_msg}")
@@ -300,7 +301,12 @@ fn sync_cloud(
                         Action::Update { .. } => "updated",
                         Action::Rename { .. } => "renamed",
                         Action::Reuse { .. } => "shared",
-                        Action::Remove { .. } if kind == "asset" => "archived",
+                        Action::Remove { .. } if kind == "asset" => {
+                            let archived = plan.assets.iter().any(|step| {
+                                step.key == key && project.config.assets.archives(&step.kind)
+                            });
+                            if archived { "archived" } else { "untracked" }
+                        }
                         Action::Remove { .. } => "took off sale",
                         Action::Keep { .. } => "kept",
                     };

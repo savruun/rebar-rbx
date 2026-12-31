@@ -362,7 +362,7 @@ pub fn apply(
             matches!(
                 step.action,
                 Action::Create | Action::Replace { .. } | Action::Update { .. }
-            ) || matches!(step.action, Action::Remove { .. }) && config.assets.archive_removed
+            ) || matches!(step.action, Action::Remove { .. }) && config.assets.archives(&step.kind)
         })
         .collect();
     let next = AtomicUsize::new(0);
@@ -413,9 +413,11 @@ pub fn apply(
         return Err(error);
     }
 
-    // a file that leaves the project with archive off: rebar only stops tracking it
+    // a removed file that is not archived: rebar only stops tracking it
     for step in &plan.assets {
-        if matches!(step.action, Action::Remove { .. }) && !config.assets.archive_removed {
+        if let Action::Remove { id } = step.action
+            && !config.assets.archives(&step.kind)
+        {
             edit(&|env| {
                 env.assets.remove(&step.key);
             })?;
@@ -423,8 +425,8 @@ pub fn apply(
                 kind: "asset",
                 key: step.key.clone(),
                 action: step.action.clone(),
-                id: 0,
-                note: Some("no longer tracked".into()),
+                id,
+                note: Some("it stays on Roblox".into()),
             });
         }
     }
@@ -528,7 +530,7 @@ fn run_asset(
 ) -> Result<(u64, Option<String>), Error> {
     if let Action::Remove { id } = step.action {
         assets::archive(client, id)?;
-        return Ok((id, Some("archived".to_string())));
+        return Ok((id, None));
     }
     let file = &plan.files[&step.key];
     let (bytes, mime) = prepared(project, file)?;

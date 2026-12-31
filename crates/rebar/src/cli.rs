@@ -45,7 +45,7 @@ pub enum Command {
         /// The Robux to accept for an upload that costs some
         #[arg(long)]
         expected_price: Option<u64>,
-        /// Archive removed assets and take removed passes off sale without asking
+        /// Remove assets, passes and products without asking
         #[arg(short, long)]
         yes: bool,
         /// Uploads at once
